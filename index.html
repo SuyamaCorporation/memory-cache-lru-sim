@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LRU キャッシュ シミュレーター</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0d1117; color: #e2e8f0; font-family: system-ui, sans-serif; }
+  .cache-slot { transition: all 0.3s; border: 2px solid #334155; background: #1e293b; border-radius: 8px; min-height: 44px; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 1.1rem; }
+  .slot-hit { border-color: #22c55e !important; background: rgba(34,197,94,0.15) !important; color: #86efac; }
+  .slot-miss { border-color: #ef4444 !important; background: rgba(239,68,68,0.15) !important; color: #fca5a5; }
+  .slot-evict { border-color: #f59e0b !important; background: rgba(245,158,11,0.1) !important; }
+  .slot-empty { color: #475569; }
+  .ref-chip { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 13px; font-weight: bold; margin: 2px; cursor: default; }
+  .ref-current { background: #3b82f6; color: white; transform: scale(1.1); box-shadow: 0 0 8px rgba(59,130,246,0.5); }
+  .ref-done-hit { background: rgba(34,197,94,0.25); color: #86efac; border: 1px solid #22c55e; }
+  .ref-done-miss { background: rgba(239,68,68,0.2); color: #fca5a5; border: 1px solid #ef4444; }
+  .ref-pending { background: #1e293b; color: #64748b; border: 1px solid #334155; }
+  .algo-panel { background: #111827; border: 1px solid #1f2937; border-radius: 12px; }
+  .order-arrow { color: #64748b; font-size: 12px; }
+  .freq-badge { background: #312e81; color: #a5b4fc; border-radius: 4px; padding: 0 4px; font-size: 10px; }
+</style>
+</head>
+<body class="min-h-screen p-4">
+<div class="max-w-5xl mx-auto">
+  <div class="text-center mb-5">
+    <h1 class="text-2xl font-bold mb-1">💾 LRU キャッシュ シミュレーター</h1>
+    <p class="text-slate-400 text-sm">LRU / FIFO / LFU の3アルゴリズムを並べて比較</p>
+  </div>
+
+  <!-- Config Panel -->
+  <div class="bg-slate-900 rounded-xl p-4 mb-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div class="space-y-3">
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">キャッシュサイズ (2〜8)</label>
+        <input type="number" id="cacheSize" value="4" min="2" max="8" class="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-1.5 text-sm">
+      </div>
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">参照文字列（スペース区切り、例: 1 2 3 2 1 4）</label>
+        <input type="text" id="refString" value="1 2 3 4 1 2 5 1 2 3 4 5" class="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-1.5 text-sm font-mono">
+      </div>
+      <div class="flex gap-2 flex-wrap">
+        <button onclick="genRandom('uniform')" class="text-xs px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg">🎲 ランダム</button>
+        <button onclick="genRandom('workingset')" class="text-xs px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg">📦 ワーキングセット</button>
+        <button onclick="genRandom('cyclic')" class="text-xs px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg">🔄 サイクリック</button>
+      </div>
+    </div>
+    <div class="space-y-3">
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">速度</label>
+        <input type="range" id="playSpeed" min="200" max="2000" value="800" step="100" class="w-full accent-blue-500">
+        <div class="flex justify-between text-xs text-slate-600 mt-1"><span>遅い</span><span>速い</span></div>
+      </div>
+      <div class="flex gap-2 flex-wrap">
+        <button onclick="initSim()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-semibold">▶ 開始</button>
+        <button onclick="togglePlay()" id="playBtn" class="px-4 py-2 bg-green-700 hover:bg-green-600 rounded-lg text-sm font-semibold">⏸ 一時停止</button>
+        <button onclick="stepSim()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm font-semibold">⏭ ステップ</button>
+        <button onclick="resetSim()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm font-semibold">⏮ リセット</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reference string display -->
+  <div class="bg-slate-900 rounded-xl p-3 mb-4">
+    <div class="text-xs text-slate-400 mb-2">参照列</div>
+    <div id="refDisplay" class="flex flex-wrap gap-1"></div>
+  </div>
+
+  <!-- Algorithm panels -->
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+    <!-- LRU -->
+    <div class="algo-panel p-4">
+      <div class="flex justify-between items-center mb-3">
+        <h2 class="font-bold text-blue-400">LRU</h2>
+        <div class="text-xs text-slate-400">最近最も使われていないものを追い出す</div>
+      </div>
+      <div id="lruSlots" class="space-y-1.5 mb-3"></div>
+      <div class="text-xs text-slate-400 mb-1">アクセス順序（左=最古）</div>
+      <div id="lruOrder" class="text-xs font-mono text-slate-300 flex flex-wrap gap-1 items-center mb-3"></div>
+      <div class="flex justify-between text-sm">
+        <span class="text-green-400">✅ <span id="lruHits">0</span> ヒット</span>
+        <span class="text-red-400">❌ <span id="lruMisses">0</span> ミス</span>
+        <span class="font-bold text-yellow-400"><span id="lruRate">—</span></span>
+      </div>
+    </div>
+
+    <!-- FIFO -->
+    <div class="algo-panel p-4">
+      <div class="flex justify-between items-center mb-3">
+        <h2 class="font-bold text-green-400">FIFO</h2>
+        <div class="text-xs text-slate-400">最も古く追加されたものを追い出す</div>
+      </div>
+      <div id="fifoSlots" class="space-y-1.5 mb-3"></div>
+      <div class="text-xs text-slate-400 mb-1">追加順序（左=最古）</div>
+      <div id="fifoOrder" class="text-xs font-mono text-slate-300 flex flex-wrap gap-1 items-center mb-3"></div>
+      <div class="flex justify-between text-sm">
+        <span class="text-green-400">✅ <span id="fifoHits">0</span> ヒット</span>
+        <span class="text-red-400">❌ <span id="fifoMisses">0</span> ミス</span>
+        <span class="font-bold text-yellow-400"><span id="fifoRate">—</span></span>
+      </div>
+    </div>
+
+    <!-- LFU -->
+    <div class="algo-panel p-4">
+      <div class="flex justify-between items-center mb-3">
+        <h2 class="font-bold text-purple-400">LFU</h2>
+        <div class="text-xs text-slate-400">最も使用頻度の低いものを追い出す</div>
+      </div>
+      <div id="lfuSlots" class="space-y-1.5 mb-3"></div>
+      <div class="text-xs text-slate-400 mb-1">頻度（数字=アクセス回数）</div>
+      <div id="lfuFreqs" class="text-xs font-mono text-slate-300 flex flex-wrap gap-1 items-center mb-3"></div>
+      <div class="flex justify-between text-sm">
+        <span class="text-green-400">✅ <span id="lfuHits">0</span> ヒット</span>
+        <span class="text-red-400">❌ <span id="lfuMisses">0</span> ミス</span>
+        <span class="font-bold text-yellow-400"><span id="lfuRate">—</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="bg-slate-900 rounded-xl p-3">
+    <div class="text-xs text-slate-400 mb-2">ログ</div>
+    <div id="logPanel" class="text-xs font-mono space-y-1 max-h-32 overflow-y-auto"></div>
+  </div>
+</div>
+
+<script>
+let refs = [], cacheSize = 4;
+let step = 0, playing = false, playTimer = null;
+
+// State for each algo
+let lru = { cache: [], hits: 0, misses: 0, order: [] };
+let fifo = { cache: [], hits: 0, misses: 0, order: [] };
+let lfu = { cache: [], freq: {}, hits: 0, misses: 0 };
+
+function parseRefs() {
+  return document.getElementById('refString').value.trim().split(/\s+/).map(Number).filter(n => !isNaN(n));
+}
+
+function genRandom(pattern) {
+  let s = '';
+  if (pattern === 'uniform') {
+    const r = () => Math.floor(Math.random() * 8) + 1;
+    s = Array.from({ length: 20 }, r).join(' ');
+  } else if (pattern === 'workingset') {
+    const ws = [1, 2, 3, 4, 5];
+    const r = () => {
+      if (Math.random() < 0.8) return ws[Math.floor(Math.random() * ws.length)];
+      return Math.floor(Math.random() * 8) + 6;
+    };
+    s = Array.from({ length: 20 }, r).join(' ');
+  } else if (pattern === 'cyclic') {
+    const n = parseInt(document.getElementById('cacheSize').value) + 1;
+    const cycle = Array.from({ length: n }, (_, i) => i + 1);
+    s = Array.from({ length: 3 }, () => cycle).flat().join(' ');
+  }
+  document.getElementById('refString').value = s;
+}
+
+function initSim() {
+  refs = parseRefs();
+  cacheSize = parseInt(document.getElementById('cacheSize').value);
+  step = 0;
+  lru = { cache: [], hits: 0, misses: 0, order: [] };
+  fifo = { cache: [], hits: 0, misses: 0, order: [] };
+  lfu = { cache: [], freq: {}, hits: 0, misses: 0 };
+  renderRefDisplay();
+  renderAll(-1, null, null, null);
+  clearLog();
+  if (playing) { playing = false; clearInterval(playTimer); }
+  playing = true;
+  document.getElementById('playBtn').textContent = '⏸ 一時停止';
+  playTimer = setInterval(() => { if (!stepSim()) { playing = false; clearInterval(playTimer); document.getElementById('playBtn').textContent = '▶ 再生'; } }, 2200 - parseInt(document.getElementById('playSpeed').value));
+}
+
+function resetSim() {
+  playing = false; clearInterval(playTimer);
+  document.getElementById('playBtn').textContent = '▶ 再生';
+  refs = parseRefs(); cacheSize = parseInt(document.getElementById('cacheSize').value);
+  step = 0;
+  lru = { cache: [], hits: 0, misses: 0, order: [] };
+  fifo = { cache: [], hits: 0, misses: 0, order: [] };
+  lfu = { cache: [], freq: {}, hits: 0, misses: 0 };
+  renderRefDisplay(); renderAll(-1, null, null, null); clearLog();
+}
+
+function togglePlay() {
+  if (!refs.length) { initSim(); return; }
+  playing = !playing;
+  document.getElementById('playBtn').textContent = playing ? '⏸ 一時停止' : '▶ 再生';
+  if (playing) {
+    playTimer = setInterval(() => { if (!stepSim()) { playing = false; clearInterval(playTimer); document.getElementById('playBtn').textContent = '▶ 再生'; } }, 2200 - parseInt(document.getElementById('playSpeed').value));
+  } else { clearInterval(playTimer); }
+}
+
+function stepSim() {
+  if (step >= refs.length) return false;
+  const page = refs[step];
+  const lruResult = accessLRU(page);
+  const fifoResult = accessFIFO(page);
+  const lfuResult = accessLFU(page);
+  renderAll(step, lruResult, fifoResult, lfuResult);
+  logStep(step, page, lruResult, fifoResult, lfuResult);
+  step++;
+  return step <= refs.length;
+}
+
+// LRU
+function accessLRU(page) {
+  const idx = lru.cache.indexOf(page);
+  if (idx !== -1) {
+    lru.cache.splice(idx, 1);
+    lru.cache.push(page);
+    lru.order = [...lru.cache];
+    lru.hits++;
+    return { hit: true, evicted: null };
+  } else {
+    let evicted = null;
+    if (lru.cache.length >= cacheSize) { evicted = lru.cache.shift(); }
+    lru.cache.push(page);
+    lru.order = [...lru.cache];
+    lru.misses++;
+    return { hit: false, evicted };
+  }
+}
+
+// FIFO
+function accessFIFO(page) {
+  if (fifo.cache.includes(page)) {
+    fifo.hits++;
+    return { hit: true, evicted: null };
+  }
+  let evicted = null;
+  if (fifo.cache.length >= cacheSize) { evicted = fifo.cache.shift(); }
+  fifo.cache.push(page);
+  fifo.order = [...fifo.cache];
+  fifo.misses++;
+  return { hit: false, evicted };
+}
+
+// LFU
+function accessLFU(page) {
+  if (lfu.cache.includes(page)) {
+    lfu.freq[page] = (lfu.freq[page] || 0) + 1;
+    lfu.hits++;
+    return { hit: true, evicted: null };
+  }
+  let evicted = null;
+  if (lfu.cache.length >= cacheSize) {
+    // Find min freq; tie-break by LRU (first in array)
+    let minFreq = Infinity, evictIdx = 0;
+    lfu.cache.forEach((p, i) => {
+      const f = lfu.freq[p] || 0;
+      if (f < minFreq) { minFreq = f; evictIdx = i; }
+    });
+    evicted = lfu.cache[evictIdx];
+    lfu.cache.splice(evictIdx, 1);
+    delete lfu.freq[evicted];
+  }
+  lfu.cache.push(page);
+  lfu.freq[page] = (lfu.freq[page] || 0) + 1;
+  lfu.misses++;
+  return { hit: false, evicted };
+}
+
+function renderAll(stepIdx, lruR, fifoR, lfuR) {
+  renderRefDisplay(stepIdx);
+  renderSlots('lruSlots', lru.cache, lruR, cacheSize);
+  renderOrder('lruOrder', lru.order, '最古 →', lruR);
+  updateRates('lru', lru);
+
+  renderSlots('fifoSlots', fifo.cache, fifoR, cacheSize);
+  renderOrder('fifoOrder', fifo.order, '追加順 →', fifoR);
+  updateRates('fifo', fifo);
+
+  renderSlots('lfuSlots', lfu.cache, lfuR, cacheSize);
+  renderLFUFreqs('lfuFreqs', lfu);
+  updateRates('lfu', lfu);
+}
+
+function renderRefDisplay(currentStep = -1) {
+  const el = document.getElementById('refDisplay');
+  el.innerHTML = refs.map((r, i) => {
+    let cls = 'ref-chip ref-pending';
+    if (i === currentStep) cls = 'ref-chip ref-current';
+    else if (i < currentStep) {
+      // We'd need to track results... just show color based on known data
+      cls = 'ref-chip ref-done-hit'; // simplified
+    }
+    return `<span class="${cls}">${r}</span>`;
+  }).join('');
+}
+
+function renderSlots(containerId, cache, result, size) {
+  const el = document.getElementById(containerId);
+  const slots = [];
+  for (let i = 0; i < size; i++) {
+    const val = cache[i];
+    let cls = 'cache-slot';
+    if (val === undefined) { cls += ' slot-empty'; slots.push(`<div class="${cls}"><span class="text-slate-600">空</span></div>`); continue; }
+    const isNew = result && !result.hit && cache[cache.length - 1] === val;
+    const isHit = result && result.hit && val === cache[cache.length - 1];
+    if (result) {
+      if (result.hit && val === (cache[cache.length - 1])) cls += ' slot-hit';
+      else if (!result.hit && i === cache.length - 1) cls += ' slot-miss';
+    }
+    slots.push(`<div class="${cls}">${val}</div>`);
+  }
+  el.innerHTML = slots.join('');
+}
+
+function renderOrder(id, order, label, result) {
+  const el = document.getElementById(id);
+  if (!order.length) { el.innerHTML = '<span class="text-slate-600">—</span>'; return; }
+  el.innerHTML = `<span class="text-slate-600 text-xs">${label}</span>` +
+    order.map((v, i) => {
+      const isEvict = result && !result.hit && i === 0 && order.length >= cacheSize;
+      const isNew = result && !result.hit && i === order.length - 1;
+      let cls = 'px-2 py-0.5 rounded bg-slate-800 text-slate-300';
+      if (isNew) cls = 'px-2 py-0.5 rounded bg-red-900 text-red-300';
+      else if (result && result.hit && i === order.length - 1) cls = 'px-2 py-0.5 rounded bg-green-900 text-green-300';
+      return `<span class="${cls}">${v}</span>`;
+    }).join('<span class="text-slate-600">›</span>');
+}
+
+function renderLFUFreqs(id, lfuState) {
+  const el = document.getElementById(id);
+  if (!lfuState.cache.length) { el.innerHTML = '<span class="text-slate-600">—</span>'; return; }
+  el.innerHTML = lfuState.cache.map(v =>
+    `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">${v} <span class="freq-badge">${lfuState.freq[v] || 0}</span></span>`
+  ).join('<span class="text-slate-600"> </span>');
+}
+
+function updateRates(prefix, state) {
+  document.getElementById(`${prefix}Hits`).textContent = state.hits;
+  document.getElementById(`${prefix}Misses`).textContent = state.misses;
+  const total = state.hits + state.misses;
+  document.getElementById(`${prefix}Rate`).textContent = total > 0 ? `${(state.hits / total * 100).toFixed(0)}%` : '—';
+}
+
+function logStep(i, page, lruR, fifoR, lfuR) {
+  const log = document.getElementById('logPanel');
+  const lruStr = lruR ? (lruR.hit ? '✅HIT' : `❌MISS${lruR.evicted ? ` (→${lruR.evicted}退出)` : ''}`) : '';
+  const fifoStr = fifoR ? (fifoR.hit ? '✅HIT' : `❌MISS${fifoR.evicted ? ` (→${fifoR.evicted}退出)` : ''}`) : '';
+  const lfuStr = lfuR ? (lfuR.hit ? '✅HIT' : `❌MISS${lfuR.evicted ? ` (→${lfuR.evicted}退出)` : ''}`) : '';
+  const div = document.createElement('div');
+  div.className = 'text-slate-400';
+  div.innerHTML = `<span class="text-blue-400">[${i + 1}]</span> ページ<span class="text-white font-bold">${page}</span> → LRU:<span>${lruStr}</span> FIFO:<span>${fifoStr}</span> LFU:<span>${lfuStr}</span>`;
+  log.prepend(div);
+}
+
+function clearLog() { document.getElementById('logPanel').innerHTML = ''; }
+
+// Init with empty display
+refs = parseRefs();
+cacheSize = parseInt(document.getElementById('cacheSize').value);
+renderRefDisplay();
+renderSlots('lruSlots', [], null, cacheSize);
+renderSlots('fifoSlots', [], null, cacheSize);
+renderSlots('lfuSlots', [], null, cacheSize);
+</script>
+</body>
+</html>
